@@ -1,41 +1,64 @@
-name: Check Linux ARM64 artifact
+name: Go CI
 
 on:
   push:
     branches: [test/linux-arm64]
-
-permissions:
-  actions: read
-  contents: read
+  pull_request:
+    branches: [main]
 
 jobs:
-  smoke:
+  build:
+    name: Build
+    runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
         os: [ubuntu-22.04-arm]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
     steps:
-      - uses: actions/download-artifact@v5
+      - name: Check out code into the Go module directory
+        uses: actions/checkout@v4
+
+      - name: Enable Corepack
+        run: npm install --global --force corepack && corepack enable
+
+      - name: Set up latest Node.js LTS
+        uses: actions/setup-node@v4
         with:
-          name: imprint-Linux-${{ runner.arch }}
-          run-id: 52258937373
-          github-token: ${{ github.token }}
-      - name: Install runtime libraries and headless test tools
+          cache: 'yarn'
+          node-version: lts/*
+
+      - name: Set up Go 1.22
+        uses: actions/setup-go@v4
+        with:
+          cache: true
+          go-version: ^1.22
+        id: go
+
+      - name: Install dependencies on Ubuntu
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-37 xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core x11-apps libgl1-mesa-dri at-spi2-core openbox dbus-x11
-      - name: Check ELF header and runtime dependencies
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core x11-apps libgl1-mesa-dri at-spi2-core openbox dbus-x11
+
+      - name: Get dependencies
         run: |
-          uname -m
-          chmod +x ./imprint
-          file ./imprint
-          readelf -h ./imprint | grep Machine
-          ldd ./imprint > deps.txt
-          grep -E 'webkit|gtk|not found' deps.txt
-          if grep -q 'not found' deps.txt; then exit 1; fi
-          ./imprint --version
+          yarn install --immutable
+          go get -v -t -d ./...
+
+      - name: Instrument WebKit console for diagnosis
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("main.go")
+          s = p.read_text().replace('w.Bind("initiate", func() {', '''w.Bind("reportTest", func(msg string) { log.Println("WEBVIEW:",msg) })
+              w.Init(`window.addEventListener("error", e=>reportTest(String(e.message)+" at "+e.lineno+":"+e.colno));
+              window.addEventListener("unhandledrejection",e=>reportTest(String(e.reason)));
+              setInterval(()=>reportTest([location.protocol,document.readyState,typeof initiate,document.body?.innerText?.slice(0,120),document.documentElement.outerHTML.length].join(" ")),2000)`)
+              w.Bind("initiate", func() {
+                  log.Println("initiate",len(js))''').replace('w.Eval(js)', 'w.Eval("try {"+js+"\\n"+`} catch(e) { reportTest(String(e)+" "+e.stack.slice(0,500)) }`)')
+          p.write_text(s)
+          PY
+          grep -n 'w.Eval.*try' main.go
+          yarn build
       - name: Verify the WebKit window renders the image selector
         run: |
           dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
@@ -45,7 +68,7 @@ jobs:
           sleep 1
           export DEBUG=true
           export WEBKIT_SHOW_CONSOLE_MESSAGES=1
-          ./imprint &
+          stdbuf -oL -eL ./imprint &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           for i in {1..6}; do
