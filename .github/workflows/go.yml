@@ -1,64 +1,57 @@
-name: Go CI
+name: Check Linux ARM64 artifact
 
 on:
   push:
     branches: [test/linux-arm64]
-  pull_request:
-    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
-  build:
-    name: Build
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm, macos-latest, windows-latest]
+  smoke:
+    runs-on: ubuntu-22.04-arm
+    timeout-minutes: 10
     steps:
-      - name: Check out code into the Go module directory
-        uses: actions/checkout@v4
-
-      - name: Enable Corepack
-        run: npm install --global --force corepack && corepack enable
-
-      - name: Set up latest Node.js LTS
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v5
         with:
-          cache: 'yarn'
-          node-version: lts/*
-
-      - name: Set up Go 1.22
-        uses: actions/setup-go@v4
-        with:
-          cache: true
-          go-version: ^1.22
-        id: go
-
-      - name: Install dependencies on Ubuntu
-        if: runner.os == 'Linux'
+          name: imprint-Linux-ARM64
+          run-id: 52258937373
+          github-token: ${{ github.token }}
+      - name: Install runtime libraries and headless test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev
-
-      - name: Get dependencies
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-37 xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core
+      - name: Check ELF header and runtime dependencies
         run: |
-          yarn install --immutable
-          go get -v -t -d ./...
-
-      - name: Build
-        run: yarn build
-
-      - name: Verify Linux ARM64 binary
-        if: matrix.os == 'ubuntu-22.04-arm'
-        run: |
-          go version -m ./imprint | grep -w 'GOARCH=arm64'
+          test "$(uname -m)" = aarch64
+          chmod +x ./imprint
+          file ./imprint
+          readelf -h ./imprint | grep -w AArch64
+          ldd ./imprint > deps.txt
+          grep -E 'webkit|gtk|not found' deps.txt
+          if grep -q 'not found' deps.txt; then exit 1; fi
           ./imprint --version
-
-      - name: Test
-        run: yarn lint && go test -v ./...
-
-      - name: Upload Build Artifacts
-        uses: actions/upload-artifact@v4
+      - name: Verify the WebKit window renders the image selector
+        run: |
+          xvfb-run -a bash -eu <<'EOF'
+          ./imprint &
+          pid=$!
+          trap 'kill "$pid" || true' EXIT
+          for i in {1..12}; do
+            sleep 2
+            kill -0 "$pid"
+            xwininfo -root -tree | grep Imprint || continue
+            import -window root screen.png
+            convert screen.png -resize 200% -colorspace Gray frame.png
+            tesseract frame.png stdout --psm 11 > screen.txt
+            cat screen.txt
+            if grep -qi 'select file' screen.txt && grep -qi 'step 2' screen.txt; then exit 0; fi
+          done
+          exit 1
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: imprint-${{ runner.os }}-${{ runner.arch }}
-          path: imprint*
+          name: arm64-window
+          path: screen.png
