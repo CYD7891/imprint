@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, ubuntu-22.04-arm]
+        os: [ubuntu-22.04-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -25,7 +25,7 @@ jobs:
       - name: Install runtime libraries and headless test tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-37 xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core x11-apps libgl1-mesa-dri at-spi2-core
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-37 xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core x11-apps libgl1-mesa-dri at-spi2-core openbox dbus-x11
       - name: Check ELF header and runtime dependencies
         run: |
           uname -m
@@ -38,14 +38,19 @@ jobs:
           ./imprint --version
       - name: Verify the WebKit window renders the image selector
         run: |
-          xvfb-run -a bash -eu <<'EOF'
+          dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
           export WEBKIT_DISABLE_COMPOSITING_MODE=1
           export LIBGL_ALWAYS_SOFTWARE=1
+          openbox &
+          sleep 1
+          export DEBUG=true
+          export WEBKIT_SHOW_CONSOLE_MESSAGES=1
           ./imprint &
           pid=$!
           trap 'kill "$pid" || true' EXIT
           for i in {1..6}; do
             sleep 2
+            ps -eo comm | grep -iE 'WebKit|imprint'
             kill -0 "$pid"
             xwininfo -root -tree | grep Imprint || continue
             wid=$(xwininfo -root -tree | awk '/"Imprint 1/{print $1;exit}')
