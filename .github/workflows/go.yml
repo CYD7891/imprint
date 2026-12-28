@@ -1,64 +1,41 @@
-name: Go CI
+name: Check Linux ARM64 artifact
 
 on:
   push:
     branches: [test/linux-arm64]
-  pull_request:
-    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
-  build:
-    name: Build
-    runs-on: ${{ matrix.os }}
+  smoke:
     strategy:
+      fail-fast: false
       matrix:
-        os: [ubuntu-22.04-arm]
+        os: [ubuntu-22.04, ubuntu-22.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     steps:
-      - name: Check out code into the Go module directory
-        uses: actions/checkout@v4
-
-      - name: Enable Corepack
-        run: npm install --global --force corepack && corepack enable
-
-      - name: Set up latest Node.js LTS
-        uses: actions/setup-node@v4
+      - uses: actions/download-artifact@v5
         with:
-          cache: 'yarn'
-          node-version: lts/*
-
-      - name: Set up Go 1.22
-        uses: actions/setup-go@v4
-        with:
-          cache: true
-          go-version: ^1.22
-        id: go
-
-      - name: Install dependencies on Ubuntu
-        if: runner.os == 'Linux'
+          name: imprint-Linux-${{ runner.arch }}
+          run-id: 52258937373
+          github-token: ${{ github.token }}
+      - name: Install runtime libraries and headless test tools
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev xvfb xauth x11-utils imagemagick tesseract-ocr tesseract-ocr-eng fonts-dejavu-core x11-apps libgl1-mesa-dri at-spi2-core openbox dbus-x11
-
-      - name: Get dependencies
+      - name: Check ELF header and runtime dependencies
         run: |
-          yarn install --immutable
-          go get -v -t -d ./...
-
-      - name: Instrument WebKit console for diagnosis
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("main.go")
-          s = p.read_text().replace('w.Bind("initiate", func() {', '''w.Bind("reportTest", func(msg string) { log.Println("WEBVIEW:",msg) })
-              w.Init(`window.addEventListener("error", e=>reportTest(String(e.message)+" at "+e.lineno+":"+e.colno));
-              window.addEventListener("unhandledrejection",e=>reportTest(String(e.reason)));
-              setInterval(()=>reportTest([location.protocol,document.readyState,typeof initiate,document.body?.innerText?.slice(0,120),document.documentElement.outerHTML.length].join(" ")),2000)`)
-              w.Bind("initiate", func() {
-                  log.Println("initiate",len(js))''').replace('w.Eval(js)', 'w.Eval("try {"+js+"\\n"+`} catch(e) { reportTest(String(e)+" "+e.stack.slice(0,500)) }`)')
-          p.write_text(s)
-          PY
-          grep -n 'w.Eval.*try' main.go
-          yarn build
+          uname -m
+          chmod +x ./imprint
+          file ./imprint
+          readelf -h ./imprint | grep Machine
+          ldd ./imprint > deps.txt
+          grep -E 'webkit|gtk|not found' deps.txt
+          if grep -q 'not found' deps.txt; then exit 1; fi
+          ./imprint --version
       - name: Verify the WebKit window renders the image selector
         run: |
           dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
@@ -66,12 +43,12 @@ jobs:
           export LIBGL_ALWAYS_SOFTWARE=1
           openbox &
           sleep 1
-          export DEBUG=true
+          export DEBUG=false
           export WEBKIT_SHOW_CONSOLE_MESSAGES=1
           stdbuf -oL -eL ./imprint &
           pid=$!
           trap 'kill "$pid" || true' EXIT
-          for i in {1..6}; do
+          for i in {1..5}; do
             sleep 2
             ps -eo comm | grep -iE 'WebKit|imprint'
             kill -0 "$pid"
@@ -82,7 +59,7 @@ jobs:
             convert screen.png -resize 200% -colorspace Gray frame.png
             tesseract frame.png stdout --psm 11 > screen.txt
             cat screen.txt
-            if grep -qi 'select file' screen.txt && grep -qi 'step 2' screen.txt; then exit 0; fi
+            if grep -qi 'Step 1: Select the disk image' screen.txt && grep -qi 'Select the device to flash' screen.txt; then exit 0; fi
           done
           exit 1
           EOF
