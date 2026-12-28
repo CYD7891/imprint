@@ -37,6 +37,11 @@ jobs:
           grep -E 'webkit|gtk|not found' deps.txt
           if grep -q 'not found' deps.txt; then exit 1; fi
           ./imprint --version
+          libdir=$(dirname "$(ldd ./imprint | awk '/libwebkit2gtk-4.0.so.37/{print $3;exit}')")
+          test ! -e "$libdir/libwebkit2gtk-4.0.so"
+          mkdir -p "$RUNNER_TEMP/webkit"
+          ln -s "$libdir/libwebkit2gtk-4.0.so.37" "$RUNNER_TEMP/webkit/libwebkit2gtk-4.0.so"
+          echo "LD_LIBRARY_PATH=$RUNNER_TEMP/webkit" >> "$GITHUB_ENV"
       - name: Verify the WebKit window renders the image selector
         run: |
           dbus-run-session -- xvfb-run -a bash -eu <<'EOF'
